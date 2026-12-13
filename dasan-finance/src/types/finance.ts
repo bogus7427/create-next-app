@@ -1,5 +1,22 @@
 export type TxType = "수입" | "지출";
 
+export type ReceiptType =
+  | "현금영수증-지출증빙"
+  | "현금영수증-소득공제"
+  | "카드영수증"
+  | "세금계산서"
+  | "간이영수증"
+  | "미첨부";
+
+export const RECEIPT_TYPES: ReceiptType[] = [
+  "현금영수증-지출증빙",
+  "현금영수증-소득공제",
+  "카드영수증",
+  "세금계산서",
+  "간이영수증",
+  "미첨부",
+];
+
 export interface LedgerEntry {
   id: string;
   date: string; // YYYY-MM-DD
@@ -8,23 +25,13 @@ export interface LedgerEntry {
   personOrVendor: string;
   amount: number;
   memo: string;
+  receiptType: ReceiptType;
+  approvalNo: string;
+  receiptVerified: boolean;
   createdAt?: string;
 }
 
-export interface BudgetMap {
-  [category: string]: number;
-}
-
-export interface FinanceState {
-  entries: LedgerEntry[];
-  incomeCategories: string[];
-  expenseCategories: string[];
-  budgets: BudgetMap;
-  churchName: string;
-  fiscalYear: number;
-}
-
-export const DEFAULT_INCOME_CATEGORIES = [
+export const INCOME_CATEGORIES = [
   "주일헌금",
   "십일조헌금",
   "감사헌금",
@@ -35,7 +42,7 @@ export const DEFAULT_INCOME_CATEGORIES = [
   "기타수입",
 ];
 
-export const DEFAULT_EXPENSE_CATEGORIES = [
+export const EXPENSE_CATEGORIES = [
   "예배비",
   "교육부서비",
   "전도회지원비",
@@ -47,26 +54,6 @@ export const DEFAULT_EXPENSE_CATEGORIES = [
   "기타지출",
 ];
 
-export const DEFAULT_BUDGETS: BudgetMap = {
-  주일헌금: 60000000,
-  십일조헌금: 48000000,
-  감사헌금: 15000000,
-  선교헌금: 10000000,
-  건축헌금: 20000000,
-  절기헌금: 8000000,
-  "전도회/기관수입": 3000000,
-  기타수입: 2000000,
-  예배비: 12000000,
-  교육부서비: 15000000,
-  전도회지원비: 6000000,
-  선교구제비: 18000000,
-  "사례비/목회비": 48000000,
-  관리유지비: 15000000,
-  "공과금/통신비": 8000000,
-  행사비: 7000000,
-  기타지출: 3000000,
-};
-
 export const INITIAL_ENTRIES: LedgerEntry[] = [
   {
     id: "1",
@@ -76,6 +63,9 @@ export const INITIAL_ENTRIES: LedgerEntry[] = [
     personOrVendor: "무명",
     amount: 1250000,
     memo: "12월 둘째주 주일예배",
+    receiptType: "미첨부",
+    approvalNo: "",
+    receiptVerified: true,
   },
   {
     id: "2",
@@ -85,6 +75,9 @@ export const INITIAL_ENTRIES: LedgerEntry[] = [
     personOrVendor: "홍길동",
     amount: 500000,
     memo: "12월 십일조",
+    receiptType: "미첨부",
+    approvalNo: "",
+    receiptVerified: true,
   },
   {
     id: "3",
@@ -94,41 +87,8 @@ export const INITIAL_ENTRIES: LedgerEntry[] = [
     personOrVendor: "다산마트",
     amount: 84000,
     memo: "주방 및 예배실 비품 구입",
-  },
-  {
-    id: "4",
-    date: "2026-12-06",
-    type: "수입",
-    category: "감사헌금",
-    personOrVendor: "김철수",
-    amount: 300000,
-    memo: "범사 감사",
-  },
-  {
-    id: "5",
-    date: "2026-12-06",
-    type: "지출",
-    category: "선교구제비",
-    personOrVendor: "필리핀선교회",
-    amount: 400000,
-    memo: "12월 정기 선교비 후원",
-  },
-  {
-    id: "6",
-    date: "2026-11-29",
-    type: "수입",
-    category: "십일조헌금",
-    personOrVendor: "이영희",
-    amount: 450000,
-    memo: "11월 십일조",
-  },
-  {
-    id: "7",
-    date: "2026-11-25",
-    type: "지출",
-    category: "공과금/통신비",
-    personOrVendor: "한국전력공사",
-    amount: 215000,
-    memo: "11월 예배당 전기요금",
+    receiptType: "현금영수증-지출증빙",
+    approvalNo: "20261213001928",
+    receiptVerified: true,
   },
 ];
