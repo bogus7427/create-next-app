@@ -21,6 +21,7 @@ export interface DonorProfile {
   name: string;
   residentNo: string;
   address: string;
+  aliases?: string; // 공동명의 별칭 (쉼표 구분, 예: 홍길동·김영희)
   updatedAt?: string;
 }
 

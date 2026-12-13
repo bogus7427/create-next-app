@@ -1,11 +1,12 @@
 "use client";
 
-import { useState, useMemo } from "react";
+import { useState, useMemo, useRef } from "react";
 import * as XLSX from "xlsx";
 import {
   PlusCircle,
   Search,
   Download,
+  Upload,
   Trash2,
   CheckCircle2,
   Circle,
@@ -23,6 +24,7 @@ import { formatKRW } from "@/lib/storage";
 interface LedgerMainTabProps {
   entries: LedgerEntry[];
   onAddEntry: (entry: Omit<LedgerEntry, "id">) => void;
+  onImportEntries: (entries: Omit<LedgerEntry, "id">[]) => void;
   onUpdateEntry: (entry: LedgerEntry) => void;
   onDeleteEntry: (id: string) => void;
 }
@@ -30,11 +32,13 @@ interface LedgerMainTabProps {
 export default function LedgerMainTab({
   entries,
   onAddEntry,
+  onImportEntries,
   onUpdateEntry,
   onDeleteEntry,
 }: LedgerMainTabProps) {
+  const excelUploadRef = useRef<HTMLInputElement>(null);
   // 전표 입력 폼 상태
-  const [date, setDate] = useState("2026-12-13");
+  const [date, setDate] = useState("2027-01-01");
   const [type, setType] = useState<TxType>("수입");
   const [category, setCategory] = useState(INCOME_CATEGORIES[0]);
   const [personOrVendor, setPersonOrVendor] = useState("");
@@ -45,8 +49,8 @@ export default function LedgerMainTab({
   const [receiptVerified, setReceiptVerified] = useState(false);
 
   // 필터 상태
-  const [startDate, setStartDate] = useState("2026-01-01");
-  const [endDate, setEndDate] = useState("2026-12-31");
+  const [startDate, setStartDate] = useState("2027-01-01");
+  const [endDate, setEndDate] = useState("2027-12-31");
   const [filterType, setFilterType] = useState<"전체" | TxType>("전체");
   const [filterVerified, setFilterVerified] = useState<
     "전체" | "확인" | "미확인" | "현금영수증-미확인" | "현금영수증-전체"
@@ -130,21 +134,193 @@ export default function LedgerMainTab({
   }, [filteredEntries]);
 
   const handleExportExcel = () => {
-    const rows = filteredEntries.map((e) => ({
-      일자: e.date,
-      구분: e.type,
-      계정과목: e.category,
-      "성명/거래처": e.personOrVendor,
-      금액: e.amount,
-      적요: e.memo,
-      증빙구분: e.receiptType,
-      승인번호: e.approvalNo,
-      증빙확인: e.receiptVerified ? "확인" : "미확인",
-    }));
-    const ws = XLSX.utils.json_to_sheet(rows);
     const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, "전표원장");
+
+    // 1) 전표원장 시트 (제목 + 헤더 + 데이터 + SUM/COUNTA 수식 합계행)
+    const aoa: (string | number | XLSX.CellObject)[][] = [
+      ["다산교회 재정 전표원장", "", "", "", "", "", "", "", ""],
+      [`조회기간: ${startDate} ~ ${endDate}`, "", "", "", "", "", "", "", ""],
+      [],
+      [
+        "일자",
+        "구분",
+        "계정과목",
+        "성명/거래처",
+        "금액",
+        "적요",
+        "증빙구분",
+        "승인번호",
+        "증빙확인",
+      ],
+      ...filteredEntries.map((e) => [
+        e.date,
+        e.type,
+        e.category,
+        e.personOrVendor,
+        e.amount,
+        e.memo,
+        e.receiptType,
+        e.approvalNo,
+        e.receiptVerified ? "확인" : "미확인",
+      ]),
+    ];
+
+    const dataStartRow = 5;
+    const dataEndRow = 4 + filteredEntries.length;
+    const sumRowIdx = dataEndRow + 1;
+
+    if (filteredEntries.length > 0) {
+      aoa.push([
+        "합계",
+        { t: "n", f: `COUNTA(A${dataStartRow}:A${dataEndRow})` },
+        "",
+        "",
+        { t: "n", f: `SUM(E${dataStartRow}:E${dataEndRow})` },
+        {
+          t: "n",
+          f: `SUMIF(B${dataStartRow}:B${dataEndRow},"수입",E${dataStartRow}:E${dataEndRow})`,
+        },
+        {
+          t: "n",
+          f: `SUMIF(B${dataStartRow}:B${dataEndRow},"지출",E${dataStartRow}:E${dataEndRow})`,
+        },
+        "",
+        "",
+      ]);
+    }
+
+    const wsLedger = XLSX.utils.aoa_to_sheet(aoa);
+    wsLedger["!cols"] = [
+      { wch: 12 },
+      { wch: 8 },
+      { wch: 16 },
+      { wch: 16 },
+      { wch: 14 },
+      { wch: 24 },
+      { wch: 20 },
+      { wch: 16 },
+      { wch: 10 },
+    ];
+    XLSX.utils.book_append_sheet(wb, wsLedger, "전표원장");
+
+    // 2) 계정별_결산요약 시트 (전표원장 시트를 참조하는 SUMIFS 수식)
+    const rangeEnd = Math.max(dataStartRow, dataEndRow);
+    const summaryAoa: (string | number | XLSX.CellObject)[][] = [
+      ["다산교회 계정별 결산 요약표", "", ""],
+      [`기준기간: ${startDate} ~ ${endDate}`, "", ""],
+      [],
+      ["구분", "계정과목", "합계금액"],
+      ...INCOME_CATEGORIES.map((cat, idx) => [
+        "수입",
+        cat,
+        {
+          t: "n" as const,
+          f: `SUMIFS(전표원장!E${dataStartRow}:E${rangeEnd},전표원장!B${dataStartRow}:B${rangeEnd},"수입",전표원장!C${dataStartRow}:C${rangeEnd},B${5 + idx})`,
+        },
+      ]),
+    ];
+
+    const incStart = 5;
+    const incEnd = 4 + INCOME_CATEGORIES.length;
+    const incTotalRow = incEnd + 1;
+    summaryAoa.push([
+      "수입소계",
+      "",
+      { t: "n" as const, f: `SUM(C${incStart}:C${incEnd})` },
+    ]);
+
+    const expStart = incTotalRow + 1;
+    EXPENSE_CATEGORIES.forEach((cat, idx) => {
+      summaryAoa.push([
+        "지출",
+        cat,
+        {
+          t: "n" as const,
+          f: `SUMIFS(전표원장!E${dataStartRow}:E${rangeEnd},전표원장!B${dataStartRow}:B${rangeEnd},"지출",전표원장!C${dataStartRow}:C${rangeEnd},B${expStart + idx})`,
+        },
+      ]);
+    });
+
+    const expEnd = expStart + EXPENSE_CATEGORIES.length - 1;
+    const expTotalRow = expEnd + 1;
+    summaryAoa.push([
+      "지출소계",
+      "",
+      { t: "n" as const, f: `SUM(C${expStart}:C${expEnd})` },
+    ]);
+    summaryAoa.push([
+      "차인잔액",
+      "",
+      { t: "n" as const, f: `C${incTotalRow}-C${expTotalRow}` },
+    ]);
+
+    const wsSummary = XLSX.utils.aoa_to_sheet(summaryAoa);
+    wsSummary["!cols"] = [{ wch: 12 }, { wch: 18 }, { wch: 16 }];
+    XLSX.utils.book_append_sheet(wb, wsSummary, "계정별_결산요약");
+
+    void sumRowIdx;
     XLSX.writeFile(wb, `다산교회_전표원장_${startDate}_${endDate}.xlsx`);
+  };
+
+  const handleImportExcel = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = (evt) => {
+      try {
+        const data = new Uint8Array(evt.target?.result as ArrayBuffer);
+        const wb = XLSX.read(data, { type: "array" });
+        const ws = wb.Sheets[wb.SheetNames[0]];
+        const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(ws);
+        const parsed: Omit<LedgerEntry, "id">[] = [];
+        for (const r of rows) {
+          const rDate = String(r["일자"] ?? r["날짜"] ?? "").trim();
+          const rawType = String(r["구분"] ?? "").trim();
+          if (rDate === "합계" || (rawType !== "수입" && rawType !== "지출")) {
+            continue;
+          }
+          const rCat = String(r["계정과목"] ?? "").trim();
+          const rPerson = String(
+            r["성명/거래처"] ?? r["헌금자/거래처"] ?? r["성명"] ?? "무명",
+          ).trim();
+          const rAmount = Number(
+            String(r["금액"] ?? "0").replace(/[^0-9.-]/g, ""),
+          );
+          const rMemo = String(r["적요"] ?? r["비고"] ?? "").trim();
+          const rReceipt = String(r["증빙구분"] ?? "미첨부").trim();
+          const rApproval = String(r["승인번호"] ?? "").trim();
+          const rVerified =
+            String(r["증빙확인"] ?? "").trim() === "확인" ||
+            rawType === "수입";
+
+          if (rDate && rCat && rAmount > 0) {
+            parsed.push({
+              date: rDate,
+              type: rawType as TxType,
+              category: rCat,
+              personOrVendor: rPerson,
+              amount: Math.abs(Math.round(rAmount)),
+              memo: rMemo,
+              receiptType: (RECEIPT_TYPES as string[]).includes(rReceipt)
+                ? (rReceipt as ReceiptType)
+                : "미첨부",
+              approvalNo: rApproval,
+              receiptVerified: rVerified,
+            });
+          }
+        }
+        if (parsed.length === 0) {
+          alert("업로드할 유효한 전표 데이터를 찾지 못했습니다.");
+        } else {
+          onImportEntries(parsed);
+          alert(`${parsed.length}건의 기존 자료를 원장에 업로드했습니다.`);
+        }
+      } catch {
+        alert("엑셀 파일을 읽는 중 오류가 발생했습니다.");
+      }
+      if (excelUploadRef.current) excelUploadRef.current.value = "";
+    };
+    reader.readAsArrayBuffer(file);
   };
 
   return (
@@ -365,14 +541,31 @@ export default function LedgerMainTab({
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={handleExportExcel}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-700"
-          >
-            <Download className="h-3.5 w-3.5" />
-            엑셀 내보내기 ({filteredEntries.length}건)
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => excelUploadRef.current?.click()}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50"
+            >
+              <Upload className="h-3.5 w-3.5" />
+              기존 자료 업로드
+            </button>
+            <input
+              ref={excelUploadRef}
+              type="file"
+              accept=".xlsx,.xls,.csv"
+              onChange={handleImportExcel}
+              className="hidden"
+            />
+            <button
+              type="button"
+              onClick={handleExportExcel}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-700"
+            >
+              <Download className="h-3.5 w-3.5" />
+              엑셀 내보내기 ({filteredEntries.length}건)
+            </button>
+          </div>
         </div>
 
         <div className="mt-3 flex flex-wrap gap-4 border-t border-slate-100 pt-3 text-xs">

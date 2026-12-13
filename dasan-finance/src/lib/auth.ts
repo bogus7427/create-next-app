@@ -10,8 +10,9 @@ function getSecret(): string {
   );
 }
 
-export function createSessionToken(): string {
-  const payload = `dasan-auth:${Date.now()}`;
+export function createSessionToken(adminName = "대표관리자"): string {
+  const encodedName = Buffer.from(adminName, "utf8").toString("base64url");
+  const payload = `dasan-auth:${encodedName}:${Date.now()}`;
   const sig = crypto
     .createHmac("sha256", getSecret())
     .update(payload)
@@ -19,10 +20,13 @@ export function createSessionToken(): string {
   return `${payload}.${sig}`;
 }
 
-export function verifySessionToken(token: string | undefined): boolean {
-  if (!token) return false;
+export function verifySessionToken(token: string | undefined): {
+  valid: boolean;
+  adminName?: string;
+} {
+  if (!token) return { valid: false };
   const lastDot = token.lastIndexOf(".");
-  if (lastDot === -1) return false;
+  if (lastDot === -1) return { valid: false };
   const payload = token.slice(0, lastDot);
   const sig = token.slice(lastDot + 1);
 
@@ -32,17 +36,32 @@ export function verifySessionToken(token: string | undefined): boolean {
     .digest("hex");
 
   try {
-    return crypto.timingSafeEqual(
+    const ok = crypto.timingSafeEqual(
       Buffer.from(sig, "utf8"),
       Buffer.from(expected, "utf8"),
     );
+    if (!ok) return { valid: false };
+    const parts = payload.split(":");
+    const adminName = parts[1]
+      ? Buffer.from(parts[1], "base64url").toString("utf8")
+      : "대표관리자";
+    return { valid: true, adminName };
   } catch {
-    return false;
+    return { valid: false };
   }
 }
 
-export async function isAuthenticated(): Promise<boolean> {
+export async function getSessionInfo(): Promise<{
+  authenticated: boolean;
+  adminName?: string;
+}> {
   const cookieStore = await cookies();
   const token = cookieStore.get(AUTH_COOKIE_NAME)?.value;
-  return verifySessionToken(token);
+  const res = verifySessionToken(token);
+  return { authenticated: res.valid, adminName: res.adminName };
+}
+
+export async function isAuthenticated(): Promise<boolean> {
+  const info = await getSessionInfo();
+  return info.authenticated;
 }

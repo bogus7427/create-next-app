@@ -8,6 +8,9 @@ import {
   LogOut,
   PieChart,
   Receipt,
+  ShieldCheck,
+  Trash2,
+  X,
 } from "lucide-react";
 import { INITIAL_ENTRIES, LedgerEntry } from "@/types/finance";
 import LedgerMainTab from "@/components/LedgerMainTab";
@@ -18,11 +21,25 @@ import DonorsTab from "@/components/DonorsTab";
 type TabId = "ledger" | "settlement" | "excel" | "receipt";
 
 const LOCAL_KEY = "dasan_finance_entries_v2";
+const COADMINS_KEY = "dasan_finance_coadmins_v1";
+
+interface CoAdmin {
+  id: string;
+  name: string;
+  role: string;
+  password: string;
+}
 
 export default function DasanFinanceApp() {
   const [authState, setAuthState] = useState<
     "checking" | "locked" | "unlocked"
   >("checking");
+  const [adminName, setAdminName] = useState("대표관리자");
+  const [coAdmins, setCoAdmins] = useState<CoAdmin[]>([]);
+  const [showAdminModal, setShowAdminModal] = useState(false);
+  const [newAdminName, setNewAdminName] = useState("");
+  const [newAdminRole, setNewAdminRole] = useState("재정부원");
+  const [newAdminPassword, setNewAdminPassword] = useState("");
   const [password, setPassword] = useState("");
   const [authError, setAuthError] = useState("");
 
@@ -59,10 +76,17 @@ export default function DasanFinanceApp() {
   };
 
   useEffect(() => {
+    try {
+      const savedAdmins = window.localStorage.getItem(COADMINS_KEY);
+      if (savedAdmins) setCoAdmins(JSON.parse(savedAdmins));
+    } catch {
+      // ignore
+    }
     fetch("/api/auth")
       .then((res) => res.json())
       .then((data) => {
         if (data.authenticated) {
+          if (data.adminName) setAdminName(data.adminName);
           setAuthState("unlocked");
           loadEntries();
         } else {
@@ -71,6 +95,10 @@ export default function DasanFinanceApp() {
       })
       .catch(() => setAuthState("locked"));
   }, []);
+
+  useEffect(() => {
+    window.localStorage.setItem(COADMINS_KEY, JSON.stringify(coAdmins));
+  }, [coAdmins]);
 
   useEffect(() => {
     if (authState === "unlocked") {
@@ -84,9 +112,11 @@ export default function DasanFinanceApp() {
     const res = await fetch("/api/auth", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ password }),
+      body: JSON.stringify({ password, coAdmins }),
     });
     if (res.ok) {
+      const data = await res.json().catch(() => ({}));
+      if (data.adminName) setAdminName(data.adminName);
       setPassword("");
       setAuthState("unlocked");
       loadEntries();
@@ -262,14 +292,25 @@ export default function DasanFinanceApp() {
           기부금 영수증
         </button>
 
-        <div className="ml-auto flex items-center gap-3 pr-1">
+        <div className="ml-auto flex items-center gap-2 pr-1">
+          <span className="hidden text-[11px] font-medium text-slate-600 sm:inline">
+            접속: <strong>{adminName}</strong>
+          </span>
           <span className="text-[11px] font-medium text-slate-500">
             {dbConnected ? (
-              <span className="text-emerald-600">● Supabase 연결됨</span>
+              <span className="text-emerald-600">● Supabase</span>
             ) : (
-              <span className="text-amber-600">● 로컬 저장 모드</span>
+              <span className="text-amber-600">● 로컬</span>
             )}
           </span>
+          <button
+            type="button"
+            onClick={() => setShowAdminModal(true)}
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-100"
+          >
+            <ShieldCheck className="h-3.5 w-3.5" />
+            공동관리자
+          </button>
           <button
             type="button"
             onClick={handleLock}
@@ -285,6 +326,7 @@ export default function DasanFinanceApp() {
         <LedgerMainTab
           entries={entries}
           onAddEntry={handleAddEntry}
+          onImportEntries={handleImportEntries}
           onUpdateEntry={handleUpdateEntry}
           onDeleteEntry={handleDeleteEntry}
         />
@@ -297,6 +339,105 @@ export default function DasanFinanceApp() {
       )}
 
       {activeTab === "receipt" && <DonorsTab entries={entries} />}
+
+      {showAdminModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+          <div className="w-full max-w-md rounded-xl bg-white p-5 shadow-xl">
+            <div className="mb-4 flex items-center justify-between">
+              <h3 className="text-sm font-bold text-slate-900">
+                공동관리자 등록 및 관리
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowAdminModal(false)}
+                className="rounded p-1 text-slate-400 hover:bg-slate-100"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="mb-4 space-y-2 rounded-lg bg-slate-50 p-3">
+              <div className="grid grid-cols-2 gap-2">
+                <input
+                  type="text"
+                  placeholder="이름 (예: 김재정)"
+                  value={newAdminName}
+                  onChange={(e) => setNewAdminName(e.target.value)}
+                  className="rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                />
+                <input
+                  type="text"
+                  placeholder="역할 (예: 회계)"
+                  value={newAdminRole}
+                  onChange={(e) => setNewAdminRole(e.target.value)}
+                  className="rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                />
+              </div>
+              <div className="flex gap-2">
+                <input
+                  type="password"
+                  placeholder="개별 접속 비밀번호"
+                  value={newAdminPassword}
+                  onChange={(e) => setNewAdminPassword(e.target.value)}
+                  className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!newAdminName.trim() || !newAdminPassword.trim()) {
+                      alert("이름과 비밀번호를 입력해주세요.");
+                      return;
+                    }
+                    setCoAdmins((prev) => [
+                      ...prev,
+                      {
+                        id: String(Date.now()),
+                        name: newAdminName.trim(),
+                        role: newAdminRole.trim() || "재정부원",
+                        password: newAdminPassword.trim(),
+                      },
+                    ]);
+                    setNewAdminName("");
+                    setNewAdminPassword("");
+                  }}
+                  className="shrink-0 rounded bg-slate-900 px-3 py-1.5 text-xs font-bold text-white hover:bg-slate-800"
+                >
+                  등록
+                </button>
+              </div>
+            </div>
+
+            <div className="max-h-52 space-y-1.5 overflow-y-auto text-xs">
+              {coAdmins.length === 0 ? (
+                <p className="py-4 text-center text-slate-400">
+                  등록된 공동관리자가 없습니다.
+                </p>
+              ) : (
+                coAdmins.map((a) => (
+                  <div
+                    key={a.id}
+                    className="flex items-center justify-between rounded-lg border border-slate-200 px-3 py-2"
+                  >
+                    <div>
+                      <span className="font-bold text-slate-800">{a.name}</span>{" "}
+                      <span className="text-slate-500">({a.role})</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setCoAdmins((prev) => prev.filter((x) => x.id !== a.id))
+                      }
+                      className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-rose-600"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

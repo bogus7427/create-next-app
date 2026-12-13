@@ -18,7 +18,7 @@ export default function RootLayout({
           <div className="mx-auto flex max-w-7xl items-center justify-between px-4 py-3">
             <div className="flex items-center gap-3">
               <span className="rounded bg-blue-600 px-2 py-0.5 text-xs font-bold">
-                2026 회계연도
+                2027 회계연도
               </span>
               <h1 className="text-lg font-bold tracking-tight">
                 다산교회 재정관리 시스템

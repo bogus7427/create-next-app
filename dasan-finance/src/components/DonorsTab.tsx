@@ -48,7 +48,7 @@ function maskResidentNo(raw: string, maskBack: boolean): string {
 
 export default function DonorsTab({ entries }: DonorsTabProps) {
   const [search, setSearch] = useState("");
-  const [fiscalYear, setFiscalYear] = useState(2026);
+  const [fiscalYear, setFiscalYear] = useState(2027);
   const [selectedDonor, setSelectedDonor] = useState<string | null>(null);
   const [dbConnected, setDbConnected] = useState(false);
 
@@ -68,7 +68,7 @@ export default function DonorsTab({ entries }: DonorsTabProps) {
   );
 
   // 영수증 팝업 상태
-  const [serialNo, setSerialNo] = useState("2026-0001");
+  const [serialNo, setSerialNo] = useState("2027-0001");
   const [residentNo, setResidentNo] = useState("");
   const [donorAddress, setDonorAddress] = useState("");
   const [maskResidentBack, setMaskResidentBack] = useState(true);
@@ -167,6 +167,17 @@ export default function DonorsTab({ entries }: DonorsTabProps) {
   };
 
   const donorStats = useMemo(() => {
+    // 공동명의 별칭 -> 대표 교인명 매핑
+    const aliasToOwner: Record<string, string> = {};
+    for (const [ownerName, profile] of Object.entries(donors)) {
+      if (profile.aliases) {
+        for (const rawAlias of profile.aliases.split(",")) {
+          const trimmed = rawAlias.trim();
+          if (trimmed) aliasToOwner[trimmed] = ownerName;
+        }
+      }
+    }
+
     const map: Record<
       string,
       { total: number; count: number; byCategory: Record<string, number> }
@@ -174,7 +185,8 @@ export default function DonorsTab({ entries }: DonorsTabProps) {
 
     for (const e of entries) {
       if (e.type !== "수입" || !e.date.startsWith(String(fiscalYear))) continue;
-      const name = e.personOrVendor || "무명";
+      const rawName = e.personOrVendor || "무명";
+      const name = aliasToOwner[rawName] || rawName;
       if (!map[name]) {
         map[name] = { total: 0, count: 0, byCategory: {} };
       }
@@ -188,7 +200,7 @@ export default function DonorsTab({ entries }: DonorsTabProps) {
     return Object.entries(map)
       .filter(([name]) => !kw || name.toLowerCase().includes(kw))
       .sort((a, b) => b[1].total - a[1].total);
-  }, [entries, fiscalYear, search]);
+  }, [entries, fiscalYear, search, donors]);
 
   const selectedDetail = useMemo(() => {
     if (!selectedDonor) return null;
@@ -267,66 +279,136 @@ export default function DonorsTab({ entries }: DonorsTabProps) {
     [yearReceipts],
   );
 
-  // 1) 홈택스 연말정산 간소화 일괄등록용 엑셀
+  // 1) 홈택스 연말정산 간소화 일괄등록용 엑셀 (수식 포함)
   const handleDownloadHometaxExcel = () => {
-    const source =
+    const rawRows =
       yearReceipts.length > 0
-        ? yearReceipts.map((r) => ({
-            성명: r.donorName,
-            주민등록번호: stripHyphen
-              ? r.residentNo.replace(/[^0-9]/g, "")
-              : r.residentNo,
-            기부금코드: "41",
-            기부금액: r.amount,
-            사업자고유번호: stripHyphen
+        ? yearReceipts.map((r) => [
+            r.donorName,
+            stripHyphen ? r.residentNo.replace(/[^0-9]/g, "") : r.residentNo,
+            "41",
+            r.amount,
+            stripHyphen
               ? churchInfo.churchRegNo.replace(/[^0-9]/g, "")
               : churchInfo.churchRegNo,
-          }))
+          ])
         : donorStats.map(([name, stat]) => {
             const p = donors[name];
             const rno = p?.residentNo || "";
-            return {
-              성명: name,
-              주민등록번호: stripHyphen ? rno.replace(/[^0-9]/g, "") : rno,
-              기부금코드: "41",
-              기부금액: stat.total,
-              사업자고유번호: stripHyphen
+            return [
+              name,
+              stripHyphen ? rno.replace(/[^0-9]/g, "") : rno,
+              "41",
+              stat.total,
+              stripHyphen
                 ? churchInfo.churchRegNo.replace(/[^0-9]/g, "")
                 : churchInfo.churchRegNo,
-            };
+            ];
           });
 
-    const ws = XLSX.utils.json_to_sheet(source);
+    const aoa: (string | number | XLSX.CellObject)[][] = [
+      ["성명", "주민등록번호", "기부금코드", "기부금액", "사업자고유번호"],
+      ...rawRows,
+    ];
+    if (rawRows.length > 0) {
+      const endRow = 1 + rawRows.length;
+      aoa.push([
+        "합계",
+        { t: "n", f: `COUNTA(A2:A${endRow})` },
+        "",
+        { t: "n", f: `SUM(D2:D${endRow})` },
+        "",
+      ]);
+    }
+
+    const ws = XLSX.utils.aoa_to_sheet(aoa);
+    ws["!cols"] = [
+      { wch: 14 },
+      { wch: 18 },
+      { wch: 12 },
+      { wch: 15 },
+      { wch: 16 },
+    ];
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, "홈택스_일괄등록");
     XLSX.writeFile(wb, `홈택스_기부금_일괄등록_${fiscalYear}.xlsx`);
   };
 
-  // 2) 세무서 제출용 기부금 영수증 발급명세서(별지 제45호의3 서식) 엑셀
+  // 2) 세무서 제출용 기부금 영수증 발급명세서(별지 제45호의3 서식) 엑셀 (수식 연계)
   const handleDownloadStatementExcel = () => {
-    const summarySheet = XLSX.utils.json_to_sheet([
-      {
-        귀속연도: fiscalYear,
-        단체명: churchInfo.churchName,
-        고유번호: churchInfo.churchRegNo,
-        소재지: churchInfo.churchAddress,
-        총발급건수: yearReceipts.length,
-        총발급금액: yearReceiptTotal,
-      },
-    ]);
+    const detailEndRow = Math.max(2, 1 + yearReceipts.length);
 
-    const detailRows = yearReceipts.map((r) => ({
-      일련번호: r.serialNo,
-      발급일자: r.issuedDate,
-      기부자성명: r.donorName,
-      주민등록번호: r.residentNo,
-      주소: r.address,
-      기부유형: r.donationType,
-      기부금코드: r.donationCode,
-      기부금액: r.amount,
-    }));
+    const summaryAoa: (string | number | XLSX.CellObject)[][] = [
+      ["기부금 영수증 발급명세서 총괄표 (별지 제45호의3 서식)", ""],
+      [],
+      ["귀속연도", fiscalYear],
+      ["단체명", churchInfo.churchName],
+      ["고유번호", churchInfo.churchRegNo],
+      ["소재지", churchInfo.churchAddress],
+      ["대표자", churchInfo.pastorName],
+      [
+        "총발급건수",
+        yearReceipts.length > 0
+          ? { t: "n", f: `COUNTA(발급명세서_상세!A2:A${detailEndRow})` }
+          : 0,
+      ],
+      [
+        "총발급금액",
+        yearReceipts.length > 0
+          ? { t: "n", f: `SUM(발급명세서_상세!H2:H${detailEndRow})` }
+          : 0,
+      ],
+    ];
+    const summarySheet = XLSX.utils.aoa_to_sheet(summaryAoa);
+    summarySheet["!cols"] = [{ wch: 18 }, { wch: 32 }];
 
-    const detailSheet = XLSX.utils.json_to_sheet(detailRows);
+    const detailAoa: (string | number | XLSX.CellObject)[][] = [
+      [
+        "일련번호",
+        "발급일자",
+        "기부자성명",
+        "주민등록번호",
+        "주소",
+        "기부유형",
+        "기부금코드",
+        "기부금액",
+      ],
+      ...yearReceipts.map((r) => [
+        r.serialNo,
+        r.issuedDate,
+        r.donorName,
+        r.residentNo,
+        r.address,
+        r.donationType,
+        r.donationCode,
+        r.amount,
+      ]),
+    ];
+    if (yearReceipts.length > 0) {
+      detailAoa.push([
+        "합계",
+        { t: "n", f: `COUNTA(A2:A${detailEndRow})` },
+        "",
+        "",
+        "",
+        "",
+        "",
+        { t: "n", f: `SUM(H2:H${detailEndRow})` },
+      ]);
+    }
+
+    const detailSheet = XLSX.utils.aoa_to_sheet(detailAoa);
+    detailSheet["!cols"] = [
+      { wch: 14 },
+      { wch: 12 },
+      { wch: 12 },
+      { wch: 18 },
+      { wch: 28 },
+      { wch: 16 },
+      { wch: 12 },
+      { wch: 15 },
+    ];
+
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, summarySheet, "총괄집계표");
     XLSX.utils.book_append_sheet(wb, detailSheet, "발급명세서_상세");
@@ -908,6 +990,23 @@ export default function DonorsTab({ entries }: DonorsTabProps) {
                     setEditingProfile({
                       ...editingProfile,
                       address: e.target.value,
+                    })
+                  }
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-600">
+                  공동명의(별칭) — 쉼표(,)로 구분
+                </label>
+                <input
+                  type="text"
+                  placeholder="예: 홍길동·김영희, 홍길동 외 1인"
+                  value={editingProfile.aliases || ""}
+                  onChange={(e) =>
+                    setEditingProfile({
+                      ...editingProfile,
+                      aliases: e.target.value,
                     })
                   }
                   className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
