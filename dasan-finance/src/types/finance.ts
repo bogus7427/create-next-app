@@ -17,6 +17,35 @@ export const RECEIPT_TYPES: ReceiptType[] = [
   "미첨부",
 ];
 
+export interface DonorProfile {
+  name: string;
+  residentNo: string;
+  address: string;
+  updatedAt?: string;
+}
+
+export interface DonationReceiptRecord {
+  id: string;
+  serialNo: string;
+  fiscalYear: number;
+  issuedDate: string; // YYYY-MM-DD
+  donorName: string;
+  residentNo: string;
+  address: string;
+  donationType: string; // 종교단체기부금
+  donationCode: string; // 41
+  amount: number;
+  createdAt?: string;
+}
+
+export interface ChurchLegalInfo {
+  churchName: string;
+  churchRegNo: string;
+  churchAddress: string;
+  pastorName: string;
+  sealImageDataUrl: string;
+}
+
 export interface LedgerEntry {
   id: string;
   date: string; // YYYY-MM-DD
