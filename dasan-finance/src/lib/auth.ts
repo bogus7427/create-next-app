@@ -2,6 +2,10 @@ import crypto from "crypto";
 import { cookies } from "next/headers";
 
 export const AUTH_COOKIE_NAME = "dasan_finance_session";
+export const SESSION_MAX_AGE_SECONDS = 60 * 60 * 24 * 7;
+
+// 공동관리자 기능이 있던 이전 버전의 세션(dasan-auth)은 더 이상 인정하지 않는다.
+const TOKEN_PREFIX = "dasan-auth-v2";
 
 function getSecret(): string {
   return (
@@ -10,58 +14,31 @@ function getSecret(): string {
   );
 }
 
-export function createSessionToken(adminName = "대표관리자"): string {
-  const encodedName = Buffer.from(adminName, "utf8").toString("base64url");
-  const payload = `dasan-auth:${encodedName}:${Date.now()}`;
-  const sig = crypto
-    .createHmac("sha256", getSecret())
-    .update(payload)
-    .digest("hex");
-  return `${payload}.${sig}`;
+function sign(payload: string): string {
+  return crypto.createHmac("sha256", getSecret()).update(payload).digest("hex");
 }
 
-export function verifySessionToken(token: string | undefined): {
-  valid: boolean;
-  adminName?: string;
-} {
-  if (!token) return { valid: false };
+export function createSessionToken(): string {
+  const payload = `${TOKEN_PREFIX}:${Date.now()}`;
+  return `${payload}.${sign(payload)}`;
+}
+
+export function verifySessionToken(token: string | undefined): boolean {
+  if (!token) return false;
   const lastDot = token.lastIndexOf(".");
-  if (lastDot === -1) return { valid: false };
+  if (lastDot === -1) return false;
   const payload = token.slice(0, lastDot);
-  const sig = token.slice(lastDot + 1);
+  const sig = Buffer.from(token.slice(lastDot + 1), "utf8");
+  const expected = Buffer.from(sign(payload), "utf8");
+  if (sig.length !== expected.length) return false;
+  if (!crypto.timingSafeEqual(sig, expected)) return false;
 
-  const expected = crypto
-    .createHmac("sha256", getSecret())
-    .update(payload)
-    .digest("hex");
-
-  try {
-    const ok = crypto.timingSafeEqual(
-      Buffer.from(sig, "utf8"),
-      Buffer.from(expected, "utf8"),
-    );
-    if (!ok) return { valid: false };
-    const parts = payload.split(":");
-    const adminName = parts[1]
-      ? Buffer.from(parts[1], "base64url").toString("utf8")
-      : "대표관리자";
-    return { valid: true, adminName };
-  } catch {
-    return { valid: false };
-  }
-}
-
-export async function getSessionInfo(): Promise<{
-  authenticated: boolean;
-  adminName?: string;
-}> {
-  const cookieStore = await cookies();
-  const token = cookieStore.get(AUTH_COOKIE_NAME)?.value;
-  const res = verifySessionToken(token);
-  return { authenticated: res.valid, adminName: res.adminName };
+  const [prefix, issuedAt] = payload.split(":");
+  const age = Date.now() - Number(issuedAt);
+  return prefix === TOKEN_PREFIX && age <= SESSION_MAX_AGE_SECONDS * 1000;
 }
 
 export async function isAuthenticated(): Promise<boolean> {
-  const info = await getSessionInfo();
-  return info.authenticated;
+  const cookieStore = await cookies();
+  return verifySessionToken(cookieStore.get(AUTH_COOKIE_NAME)?.value);
 }

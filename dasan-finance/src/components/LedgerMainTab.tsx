@@ -23,8 +23,8 @@ import { formatKRW } from "@/lib/storage";
 
 interface LedgerMainTabProps {
   entries: LedgerEntry[];
-  onAddEntry: (entry: Omit<LedgerEntry, "id">) => void;
-  onImportEntries: (entries: Omit<LedgerEntry, "id">[]) => void;
+  onAddEntry: (entry: Omit<LedgerEntry, "id">) => Promise<boolean>;
+  onImportEntries: (entries: Omit<LedgerEntry, "id">[]) => Promise<boolean>;
   onUpdateEntry: (entry: LedgerEntry) => void;
   onDeleteEntry: (id: string) => void;
 }
@@ -66,14 +66,14 @@ export default function LedgerMainTab({
     );
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const numAmount = Number(amount.replace(/,/g, ""));
     if (!date || !category || !numAmount || numAmount <= 0) {
       alert("일자, 계정과목, 올바른 금액을 입력해주세요.");
       return;
     }
-    onAddEntry({
+    const saved = await onAddEntry({
       date,
       type,
       category,
@@ -85,6 +85,7 @@ export default function LedgerMainTab({
       approvalNo: approvalNo.trim(),
       receiptVerified,
     });
+    if (!saved) return;
     setAmount("");
     setMemo("");
     setPersonOrVendor("");
@@ -266,7 +267,7 @@ export default function LedgerMainTab({
     const file = e.target.files?.[0];
     if (!file) return;
     const reader = new FileReader();
-    reader.onload = (evt) => {
+    reader.onload = async (evt) => {
       try {
         const data = new Uint8Array(evt.target?.result as ArrayBuffer);
         const wb = XLSX.read(data, { type: "array" });
@@ -311,8 +312,7 @@ export default function LedgerMainTab({
         }
         if (parsed.length === 0) {
           alert("업로드할 유효한 전표 데이터를 찾지 못했습니다.");
-        } else {
-          onImportEntries(parsed);
+        } else if (await onImportEntries(parsed)) {
           alert(`${parsed.length}건의 기존 자료를 원장에 업로드했습니다.`);
         }
       } catch {

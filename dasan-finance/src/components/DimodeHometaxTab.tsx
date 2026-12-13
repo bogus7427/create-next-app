@@ -7,7 +7,7 @@ import { LedgerEntry, ReceiptType, TxType } from "@/types/finance";
 import { formatKRW } from "@/lib/storage";
 
 interface DimodeHometaxTabProps {
-  onImportEntries: (entries: Omit<LedgerEntry, "id">[]) => void;
+  onImportEntries: (entries: Omit<LedgerEntry, "id">[]) => Promise<boolean>;
 }
 
 function normalizeDate(raw: unknown): string {
@@ -179,9 +179,9 @@ export default function DimodeHometaxTab({
     setSourceLabel(`홈택스 현금영수증 엑셀 (${hometaxFileName})`);
   };
 
-  const handleApply = () => {
+  const handleApply = async () => {
     if (preview.length === 0) return;
-    onImportEntries(preview);
+    if (!(await onImportEntries(preview))) return;
     alert(`${preview.length}건의 전표를 원장에 반영했습니다.`);
     setPreview([]);
     setSourceLabel("");

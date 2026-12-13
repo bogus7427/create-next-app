@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getSupabaseAdmin } from "@/lib/supabaseAdmin";
+import { fetchAllRows, getSupabaseAdmin } from "@/lib/supabaseAdmin";
 import { isAuthenticated } from "@/lib/auth";
 import { LedgerEntry, RECEIPT_TYPES, ReceiptType } from "@/types/finance";
 
@@ -24,17 +24,17 @@ export async function GET() {
   }
 
   try {
-    const { data, error } = await supabase
-      .from("ledger_entries")
-      .select("*")
-      .order("date", { ascending: false })
-      .order("created_at", { ascending: false });
+    const data = await fetchAllRows((from, to) =>
+      supabase
+        .from("ledger_entries")
+        .select("*")
+        .order("date", { ascending: false })
+        .order("created_at", { ascending: false })
+        .order("id")
+        .range(from, to),
+    );
 
-    if (error) {
-      return NextResponse.json({ connected: false, error: error.message });
-    }
-
-    const entries: LedgerEntry[] = (data || []).map((row) => ({
+    const entries: LedgerEntry[] = data.map((row) => ({
       id: String(row.id),
       date: String(row.date),
       type: row.type === "지출" ? "지출" : "수입",
@@ -91,7 +91,7 @@ export async function POST(req: NextRequest) {
     receipt_verified: Boolean(e.receiptVerified),
   }));
 
-  const { error } = await supabase.from("ledger_entries").insert(rows);
+  const { error } = await supabase.from("ledger_entries").upsert(rows);
   if (error) {
     return NextResponse.json({ error: error.message }, { status: 500 });
   }

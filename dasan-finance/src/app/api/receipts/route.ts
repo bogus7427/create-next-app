@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getSupabaseAdmin } from "@/lib/supabaseAdmin";
+import { fetchAllRows, getSupabaseAdmin } from "@/lib/supabaseAdmin";
 import { isAuthenticated } from "@/lib/auth";
 import {
   ChurchLegalInfo,
@@ -14,17 +14,26 @@ export async function GET() {
 
   const supabase = getSupabaseAdmin();
   if (!supabase) {
-    return NextResponse.json({ connected: false });
+    return NextResponse.json({
+      connected: false,
+      error: "Supabase 환경변수가 설정되지 않았습니다.",
+    });
   }
 
   try {
-    const [donorsRes, receiptsRes, churchRes] = await Promise.all([
-      supabase.from("donor_profiles").select("*"),
-      supabase
-        .from("donation_receipts")
-        .select("*")
-        .order("issued_date", { ascending: false })
-        .order("serial_no", { ascending: false }),
+    const [donorRows, receiptRows, churchRes] = await Promise.all([
+      fetchAllRows((from, to) =>
+        supabase.from("donor_profiles").select("*").order("name").range(from, to),
+      ),
+      fetchAllRows((from, to) =>
+        supabase
+          .from("donation_receipts")
+          .select("*")
+          .order("issued_date", { ascending: false })
+          .order("serial_no", { ascending: false })
+          .order("id")
+          .range(from, to),
+      ),
       supabase
         .from("church_legal_info")
         .select("*")
@@ -32,21 +41,17 @@ export async function GET() {
         .maybeSingle(),
     ]);
 
-    if (donorsRes.error || receiptsRes.error) {
-      return NextResponse.json({
-        connected: false,
-        error: donorsRes.error?.message || receiptsRes.error?.message,
-      });
-    }
+    if (churchRes.error) throw new Error(churchRes.error.message);
 
-    const donors: DonorProfile[] = (donorsRes.data || []).map((r) => ({
+    const donors: DonorProfile[] = donorRows.map((r) => ({
       name: String(r.name),
       residentNo: String(r.resident_no || ""),
       address: String(r.address || ""),
+      aliases: String(r.aliases || ""),
       updatedAt: r.updated_at ? String(r.updated_at) : undefined,
     }));
 
-    const receipts: DonationReceiptRecord[] = (receiptsRes.data || []).map(
+    const receipts: DonationReceiptRecord[] = receiptRows.map(
       (r) => ({
         id: String(r.id),
         serialNo: String(r.serial_no),
@@ -101,6 +106,7 @@ export async function POST(req: NextRequest) {
       name: d.name,
       resident_no: d.residentNo || "",
       address: d.address || "",
+      aliases: d.aliases || "",
       updated_at: new Date().toISOString(),
     });
     if (error) {
@@ -114,6 +120,7 @@ export async function POST(req: NextRequest) {
       name: d.name,
       resident_no: d.residentNo || "",
       address: d.address || "",
+      aliases: d.aliases || "",
       updated_at: new Date().toISOString(),
     }));
     const { error } = await supabase.from("donor_profiles").upsert(rows);
@@ -123,9 +130,8 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ ok: true });
   }
 
-  if (body.receipt) {
-    const r: DonationReceiptRecord = body.receipt;
-    const { error } = await supabase.from("donation_receipts").insert({
+  if (Array.isArray(body.receipts) && body.receipts.length > 0) {
+    const rows = (body.receipts as DonationReceiptRecord[]).map((r) => ({
       id: r.id,
       serial_no: r.serialNo,
       fiscal_year: r.fiscalYear,
@@ -136,7 +142,8 @@ export async function POST(req: NextRequest) {
       donation_type: r.donationType || "종교단체기부금",
       donation_code: r.donationCode || "41",
       amount: r.amount,
-    });
+    }));
+    const { error } = await supabase.from("donation_receipts").upsert(rows);
     if (error) {
       return NextResponse.json({ error: error.message }, { status: 500 });
     }

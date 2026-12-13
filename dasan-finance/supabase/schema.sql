@@ -22,6 +22,7 @@ create table if not exists public.donor_profiles (
   name text primary key,
   resident_no text not null default '',
   address text not null default '',
+  aliases text not null default '', -- 공동명의 별칭 (쉼표 구분)
   updated_at timestamptz not null default now()
 );
 
@@ -52,3 +53,10 @@ create table if not exists public.church_legal_info (
   seal_image_data_url text not null default '',
   updated_at timestamptz not null default now()
 );
+
+-- 주민등록번호 등 개인정보 보호: 정책 없이 RLS를 켜서 공개(anon) 키 접근을 모두 차단합니다.
+-- 앱 서버는 service_role 키를 사용하므로 영향이 없습니다.
+alter table public.ledger_entries enable row level security;
+alter table public.donor_profiles enable row level security;
+alter table public.donation_receipts enable row level security;
+alter table public.church_legal_info enable row level security;

@@ -19,6 +19,7 @@ import {
   LedgerEntry,
 } from "@/types/finance";
 import { formatKRW } from "@/lib/storage";
+import { readLocal, saveRemote } from "@/lib/remote";
 
 interface DonorsTabProps {
   entries: LedgerEntry[];
@@ -50,11 +51,11 @@ export default function DonorsTab({ entries }: DonorsTabProps) {
   const [search, setSearch] = useState("");
   const [fiscalYear, setFiscalYear] = useState(2027);
   const [selectedDonor, setSelectedDonor] = useState<string | null>(null);
-  const [dbConnected, setDbConnected] = useState(false);
 
   // 교회 법정 기재 정보 & 직인
   const [churchInfo, setChurchInfo] =
     useState<ChurchLegalInfo>(DEFAULT_CHURCH_INFO);
+  const savedChurchRef = useRef<ChurchLegalInfo>(DEFAULT_CHURCH_INFO);
   const sealInputRef = useRef<HTMLInputElement>(null);
   const donorExcelInputRef = useRef<HTMLInputElement>(null);
 
@@ -76,69 +77,57 @@ export default function DonorsTab({ entries }: DonorsTabProps) {
   // 홈택스 엑셀 하이픈 제거 옵션
   const [stripHyphen, setStripHyphen] = useState(true);
 
-  // 초기 로드 (Supabase -> LocalStorage 폴백)
+  // 초기 로드. DB가 비어 있는 항목은 이전 버전이 브라우저에 남긴 자료를 한 번만 옮긴다.
   useEffect(() => {
-    const load = async () => {
-      try {
-        const res = await fetch("/api/receipts");
-        if (res.ok) {
-          const data = await res.json();
-          if (data.connected) {
-            setDbConnected(true);
-            if (Array.isArray(data.donors)) {
-              const map: Record<string, DonorProfile> = {};
-              for (const d of data.donors as DonorProfile[]) {
-                map[d.name] = d;
-              }
-              setDonors(map);
-            }
-            if (Array.isArray(data.receipts)) {
-              setReceipts(data.receipts);
-            }
-            if (data.churchInfo) {
-              setChurchInfo(data.churchInfo);
-            }
-            return;
-          }
-        }
-      } catch {
-        // fallback
+    const migrate = async (key: string, body: unknown) => {
+      if (await saveRemote("/api/receipts", "POST", body)) {
+        window.localStorage.removeItem(key);
       }
+    };
 
-      try {
-        const savedDonors = window.localStorage.getItem(LOCAL_DONORS_KEY);
-        if (savedDonors) setDonors(JSON.parse(savedDonors));
-        const savedReceipts = window.localStorage.getItem(LOCAL_RECEIPTS_KEY);
-        if (savedReceipts) setReceipts(JSON.parse(savedReceipts));
-        const savedChurch = window.localStorage.getItem(LOCAL_CHURCH_KEY);
-        if (savedChurch) setChurchInfo(JSON.parse(savedChurch));
-      } catch {
-        // ignore
+    const load = async () => {
+      const localDonors =
+        readLocal<Record<string, DonorProfile>>(LOCAL_DONORS_KEY) ?? {};
+      const localReceipts =
+        readLocal<DonationReceiptRecord[]>(LOCAL_RECEIPTS_KEY) ?? [];
+      const localChurch = readLocal<ChurchLegalInfo>(LOCAL_CHURCH_KEY);
+
+      const data = await fetch("/api/receipts")
+        .then((res) => res.json())
+        .catch(() => ({}));
+      const connected = Boolean(data.connected);
+      const dbDonors: DonorProfile[] = data.donors ?? [];
+      const dbReceipts: DonationReceiptRecord[] = data.receipts ?? [];
+
+      setDonors(
+        dbDonors.length > 0
+          ? Object.fromEntries(dbDonors.map((d) => [d.name, d]))
+          : localDonors,
+      );
+      setReceipts(dbReceipts.length > 0 ? dbReceipts : localReceipts);
+      const church = data.churchInfo ?? localChurch ?? DEFAULT_CHURCH_INFO;
+      setChurchInfo(church);
+      savedChurchRef.current = church;
+
+      if (!connected) return;
+      if (dbDonors.length === 0 && Object.keys(localDonors).length > 0) {
+        await migrate(LOCAL_DONORS_KEY, { donors: Object.values(localDonors) });
+      }
+      if (dbReceipts.length === 0 && localReceipts.length > 0) {
+        await migrate(LOCAL_RECEIPTS_KEY, { receipts: localReceipts });
+      }
+      if (!data.churchInfo && localChurch) {
+        await migrate(LOCAL_CHURCH_KEY, { churchInfo: localChurch });
       }
     };
     load();
   }, []);
 
-  useEffect(() => {
-    window.localStorage.setItem(LOCAL_DONORS_KEY, JSON.stringify(donors));
-  }, [donors]);
-
-  useEffect(() => {
-    window.localStorage.setItem(LOCAL_RECEIPTS_KEY, JSON.stringify(receipts));
-  }, [receipts]);
-
-  useEffect(() => {
-    window.localStorage.setItem(LOCAL_CHURCH_KEY, JSON.stringify(churchInfo));
-  }, [churchInfo]);
-
-  const saveChurchInfo = (next: ChurchLegalInfo) => {
-    setChurchInfo(next);
-    if (dbConnected) {
-      fetch("/api/receipts", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ churchInfo: next }),
-      }).catch(console.error);
+  const saveChurchInfo = async (next: ChurchLegalInfo) => {
+    if (JSON.stringify(next) === JSON.stringify(savedChurchRef.current)) return;
+    if (await saveRemote("/api/receipts", "POST", { churchInfo: next })) {
+      savedChurchRef.current = next;
+      setChurchInfo(next);
     }
   };
 
@@ -154,16 +143,11 @@ export default function DonorsTab({ entries }: DonorsTabProps) {
     if (sealInputRef.current) sealInputRef.current.value = "";
   };
 
-  const handleSaveDonorProfile = (profile: DonorProfile) => {
-    setDonors((prev) => ({ ...prev, [profile.name]: profile }));
-    if (dbConnected) {
-      fetch("/api/receipts", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ donor: profile }),
-      }).catch(console.error);
+  const handleSaveDonorProfile = async (profile: DonorProfile) => {
+    if (await saveRemote("/api/receipts", "POST", { donor: profile })) {
+      setDonors((prev) => ({ ...prev, [profile.name]: profile }));
+      setEditingProfile(null);
     }
-    setEditingProfile(null);
   };
 
   const donorStats = useMemo(() => {
@@ -217,8 +201,8 @@ export default function DonorsTab({ entries }: DonorsTabProps) {
     setDonorAddress(profile?.address || "");
   };
 
-  const recordReceiptIssuance = () => {
-    if (!selectedDetail) return;
+  const recordReceiptIssuance = async (): Promise<boolean> => {
+    if (!selectedDetail) return false;
     const record: DonationReceiptRecord = {
       id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       serialNo,
@@ -232,40 +216,32 @@ export default function DonorsTab({ entries }: DonorsTabProps) {
       amount: selectedDetail.total,
       createdAt: new Date().toISOString(),
     };
+    if (
+      !(await saveRemote("/api/receipts", "POST", { receipts: [record] }))
+    ) {
+      return false;
+    }
     setReceipts((prev) => [record, ...prev]);
 
-    // 수동 입력한 주민번호/주소도 교인 정보에 자동 저장
-    if (residentNo.trim() || donorAddress.trim()) {
+    // 수동 입력한 주민번호/주소도 교인 정보에 자동 저장 (공동명의 별칭은 유지)
+    if (record.residentNo || record.address) {
       const profile: DonorProfile = {
-        name: selectedDetail.name,
-        residentNo: residentNo.trim(),
-        address: donorAddress.trim(),
+        ...donors[record.donorName],
+        name: record.donorName,
+        residentNo: record.residentNo,
+        address: record.address,
       };
-      setDonors((prev) => ({ ...prev, [profile.name]: profile }));
-      if (dbConnected) {
-        fetch("/api/receipts", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ donor: profile }),
-        }).catch(console.error);
+      if (await saveRemote("/api/receipts", "POST", { donor: profile })) {
+        setDonors((prev) => ({ ...prev, [profile.name]: profile }));
       }
     }
-
-    if (dbConnected) {
-      fetch("/api/receipts", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ receipt: record }),
-      }).catch(console.error);
-    }
+    return true;
   };
 
-  const handleDeleteReceipt = (id: string) => {
-    setReceipts((prev) => prev.filter((r) => r.id !== id));
-    if (dbConnected) {
-      fetch(`/api/receipts?id=${encodeURIComponent(id)}`, {
-        method: "DELETE",
-      }).catch(console.error);
+  const handleDeleteReceipt = async (id: string) => {
+    const url = `/api/receipts?id=${encodeURIComponent(id)}`;
+    if (await saveRemote(url, "DELETE")) {
+      setReceipts((prev) => prev.filter((r) => r.id !== id));
     }
   };
 
@@ -419,7 +395,7 @@ export default function DonorsTab({ entries }: DonorsTabProps) {
   };
 
   // 3) 미발급 헌금자 전체 일괄 발급 확정
-  const handleBatchIssueAll = () => {
+  const handleBatchIssueAll = async () => {
     const existingNames = new Set(yearReceipts.map((r) => r.donorName));
     const targets = donorStats.filter(
       ([name]) => name !== "무명" && !existingNames.has(name),
@@ -450,16 +426,12 @@ export default function DonorsTab({ entries }: DonorsTabProps) {
       },
     );
 
-    setReceipts((prev) => [...newRecords, ...prev]);
-    if (dbConnected) {
-      for (const rec of newRecords) {
-        fetch("/api/receipts", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ receipt: rec }),
-        }).catch(console.error);
-      }
+    if (
+      !(await saveRemote("/api/receipts", "POST", { receipts: newRecords }))
+    ) {
+      return;
     }
+    setReceipts((prev) => [...newRecords, ...prev]);
     alert(`${newRecords.length}명의 기부금 영수증을 일괄 발급 확정했습니다.`);
   };
 
@@ -536,14 +508,15 @@ export default function DonorsTab({ entries }: DonorsTabProps) {
     const file = e.target.files?.[0];
     if (!file) return;
     const reader = new FileReader();
-    reader.onload = (evt) => {
+    reader.onload = async (evt) => {
       try {
         const data = new Uint8Array(evt.target?.result as ArrayBuffer);
         const wb = XLSX.read(data, { type: "array" });
         const ws = wb.Sheets[wb.SheetNames[0]];
         const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(ws);
 
-        const importedList: DonorProfile[] = [];
+        // 같은 이름이 여러 번 나오면 마지막 행을 사용하고, 기존 별칭은 유지
+        const imported: Record<string, DonorProfile> = {};
         for (const r of rows) {
           const name = String(
             r["성명"] ?? r["이름"] ?? r["헌금자"] ?? "",
@@ -553,8 +526,9 @@ export default function DonorsTab({ entries }: DonorsTabProps) {
             r["주민등록번호"] ?? r["주민번호"] ?? "",
           ).trim();
           const address = String(r["주소"] ?? "").trim();
-          importedList.push({ name, residentNo, address });
+          imported[name] = { ...donors[name], name, residentNo, address };
         }
+        const importedList = Object.values(imported);
 
         if (importedList.length === 0) {
           alert(
@@ -563,23 +537,12 @@ export default function DonorsTab({ entries }: DonorsTabProps) {
           return;
         }
 
-        setDonors((prev) => {
-          const next = { ...prev };
-          for (const d of importedList) {
-            next[d.name] = d;
-          }
-          return next;
-        });
-
-        if (dbConnected) {
-          fetch("/api/receipts", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ donors: importedList }),
-          }).catch(console.error);
+        if (
+          await saveRemote("/api/receipts", "POST", { donors: importedList })
+        ) {
+          setDonors((prev) => ({ ...prev, ...imported }));
+          alert(`${importedList.length}명의 교인 정보를 저장했습니다.`);
         }
-
-        alert(`${importedList.length}명의 교인 정보를 저장했습니다.`);
       } catch {
         alert("교인 명단 엑셀 파일을 읽는 중 오류가 발생했습니다.");
       }
@@ -642,8 +605,9 @@ export default function DonorsTab({ entries }: DonorsTabProps) {
               type="text"
               value={churchInfo.churchName}
               onChange={(e) =>
-                saveChurchInfo({ ...churchInfo, churchName: e.target.value })
+                setChurchInfo({ ...churchInfo, churchName: e.target.value })
               }
+              onBlur={() => saveChurchInfo(churchInfo)}
               className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
             />
           </div>
@@ -655,8 +619,9 @@ export default function DonorsTab({ entries }: DonorsTabProps) {
               type="text"
               value={churchInfo.churchRegNo}
               onChange={(e) =>
-                saveChurchInfo({ ...churchInfo, churchRegNo: e.target.value })
+                setChurchInfo({ ...churchInfo, churchRegNo: e.target.value })
               }
+              onBlur={() => saveChurchInfo(churchInfo)}
               className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
             />
           </div>
@@ -668,8 +633,9 @@ export default function DonorsTab({ entries }: DonorsTabProps) {
               type="text"
               value={churchInfo.churchAddress}
               onChange={(e) =>
-                saveChurchInfo({ ...churchInfo, churchAddress: e.target.value })
+                setChurchInfo({ ...churchInfo, churchAddress: e.target.value })
               }
+              onBlur={() => saveChurchInfo(churchInfo)}
               className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
             />
           </div>
@@ -681,8 +647,9 @@ export default function DonorsTab({ entries }: DonorsTabProps) {
               type="text"
               value={churchInfo.pastorName}
               onChange={(e) =>
-                saveChurchInfo({ ...churchInfo, pastorName: e.target.value })
+                setChurchInfo({ ...churchInfo, pastorName: e.target.value })
               }
+              onBlur={() => saveChurchInfo(churchInfo)}
               className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
             />
           </div>
@@ -1053,8 +1020,8 @@ export default function DonorsTab({ entries }: DonorsTabProps) {
                 </label>
                 <button
                   type="button"
-                  onClick={() => {
-                    recordReceiptIssuance();
+                  onClick={async () => {
+                    if (!(await recordReceiptIssuance())) return;
                     alert("발급대장에 기록되었습니다.");
                   }}
                   className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-700"
@@ -1064,8 +1031,8 @@ export default function DonorsTab({ entries }: DonorsTabProps) {
                 </button>
                 <button
                   type="button"
-                  onClick={() => {
-                    recordReceiptIssuance();
+                  onClick={async () => {
+                    if (!(await recordReceiptIssuance())) return;
                     window.print();
                   }}
                   className="inline-flex items-center gap-1 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-blue-700"
